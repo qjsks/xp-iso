@@ -11,16 +11,30 @@ permissions:
 jobs:
   dl:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - name: Install aria2
         run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2
 
-      - name: Download via BitTorrent
+      - name: Fetch trackers
+        run: |
+          curl -s --max-time 25 https://trackerslist.com/best.txt -o best.txt || true
+          curl -s --max-time 25 https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt -o best2.txt || true
+          cat best.txt best2.txt 2>/dev/null | grep -E '^(udp|http)' | sort -u > trackers.txt
+          echo "tracker count: $(wc -l < trackers.txt)"
+          head -5 trackers.txt
+          TRACKERS=$(cat trackers.txt | tr '\n' ',' | sed 's/,$//')
+          echo "TRACKERS=$TRACKERS" >> $GITHUB_ENV
+
+      - name: Download Win7 via BitTorrent
         run: |
           set -u
-          aria2c --bt-max-peers=100 --seed-time=0 --file-allocation=none \
-            --console-log-level=warn --summary-interval=10 \
+          echo "using trackers: $(echo $TRACKERS | tr ',' '\n' | wc -l)"
+          aria2c --bt-tracker="$TRACKERS" \
+            --bt-max-peers=200 --bt-request-peer-speed-limit=0 \
+            --seed-time=0 --file-allocation=none \
+            --dht-listen-port=6881-6999 --listen-port=6881-6999 \
+            --console-log-level=warn --summary-interval=20 \
             "magnet:?xt=urn:btih:E86414F638E11104248108B155BE9408A8362509&dn=cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso&xl=3420557312" || echo "WARN bt exit non-zero"
           echo "=== files ==="
           ls -lh *.iso 2>/dev/null || echo "NO ISO"
@@ -45,8 +59,8 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: win-v2
-          name: Windows 7 x64 Chinese (via BT)
+          tag_name: win-v3
+          name: Windows 7 x64 Chinese (via BT + trackers)
           body: |
             cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso split into 100MB parts.
             Concat parts in order, then verify with isos.sha256.
