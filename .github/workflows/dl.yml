@@ -1,4 +1,4 @@
-name: DownloadXP
+name: DownloadWin
 
 on:
   workflow_dispatch:
@@ -11,50 +11,66 @@ permissions:
 jobs:
   dl:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - name: Install aria2
         run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2
 
-      - name: Probe sources (pick fastest)
+      - name: Download ISOs
         run: |
-          set -e
-          declare -A SRC
-          SRC[archive]="https://archive.org/download/zh-hans_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-74070/zh-hans_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-74070.iso"
-          for k in "${!SRC[@]}"; do
-            u="${SRC[$k]}"
-            sp=$(curl -s -L --max-time 20 -r 0-4194303 -o /dev/null -w "%{speed_download}" "$u" || echo 0)
-            echo "$k -> $sp B/s  $u"
-          done > probe.txt
-          cat probe.txt
+          set -u
+          dl() {
+            local name="$1"; shift
+            for u in "$@"; do
+              echo "== try: $u"
+              code=$(curl -s -I -L --max-time 25 -o /dev/null -w "%{http_code}" "$u" || true)
+              echo "   head=$code"
+              if [ "$code" = "200" ] || [ "$code" = "206" ]; then
+                echo "   -> aria2 download"
+                if aria2c -x16 -s16 -k1M --max-tries=5 --retry-wait=2 --console-log-level=warn -d . -o "$name" --allow-overwrite=true "$u"; then
+                  echo "   OK $name"
+                  return 0
+                fi
+              fi
+            done
+            echo "   FAILED $name"
+            return 1
+          }
 
-      - name: Download ISO with aria2 (16 connections)
-        run: |
-          set -e
-          URL="https://archive.org/download/zh-hans_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-74070/zh-hans_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-74070.iso"
-          aria2c -x16 -s16 -k1M --max-tries=8 --retry-wait=3 --console-log-level=warn --summary-interval=10 \
-            -d . -o xp.iso --allow-overwrite=true "$URL"
-          ls -lh xp.iso
-          sha256sum xp.iso
+          dl win7_x64.iso \
+            "https://archive.org/download/cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408/cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso" || true
 
-      - name: Split into 100MB parts
+          dl vista_x86.iso \
+            "https://archive.org/download/cn_windows_vista_with_sp2_x86_dvd_x15-36285/cn_windows_vista_with_sp2_x86_dvd_x15-36285.iso" \
+            "https://archive.org/download/cn_windows_vista_with_sp2_x86_dvd_x15-36284/cn_windows_vista_with_sp2_x86_dvd_x15-36284.iso" \
+            "https://archive.org/download/cn_windows_vista_with_sp2_x86_dvd_x15-40257/cn_windows_vista_with_sp2_x86_dvd_x15-40257.iso" || true
+
+          ls -lh *.iso || true
+
+      - name: Split and checksum
         run: |
-          set -e
-          SIZE=$(stat -c%s xp.iso)
-          echo "size=$SIZE"
-          split -b 100M -d xp.iso part_
-          ls -lh part_*
-          for f in part_*; do echo "$f $(sha256sum $f | cut -d' ' -f1)"; done > parts.sha256
-          cat parts.sha256
+          set -u
+          rm -f part_*
+          for f in *.iso; do
+            [ -e "$f" ] || continue
+            base="${f%.iso}"
+            echo "splitting $f"
+            split -b 100M -d "$f" "${base}.p"
+          done
+          ls -lh *.p* 2>/dev/null || true
+          for f in *.iso; do
+            [ -e "$f" ] || continue
+            echo "$f $(stat -c%s "$f") $(sha256sum "$f" | cut -d' ' -f1)"
+          done > isos.sha256
+          cat isos.sha256
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: xp-74070
-          name: Windows XP SP3 Simplified Chinese VL x14-74070
+          tag_name: win-v1
+          name: Windows 7 / Vista Chinese ISOs
           body: |
-            zh-hans_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-74070.iso
-            630237184 bytes, split into 100MB parts (concat in order: part_00 part_01 ...).
+            Split into 100MB parts. Concat parts in order per ISO (see isos.sha256).
           files: |
-            part_*
-            parts.sha256
+            *.p*
+            isos.sha256
