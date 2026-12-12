@@ -1,0 +1,57 @@
+name: ProbeArchive
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe archive.org endpoints
+        run: |
+          set -u
+          IDS="cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408 cn_windows_vista_with_sp2_x64_dvd_x15-36322 cn_windows_vista_with_sp2_x86_dvd_x15-36285"
+          for id in $IDS; do
+            echo "===== $id"
+            code=$(curl -s -o /tmp/m.json -w "%{http_code}" --max-time 30 "https://archive.org/metadata/$id" || echo 000)
+            echo "metadata http=$code size=$(stat -c%s /tmp/m.json 2>/dev/null || echo 0)"
+            if [ "$code" = "200" ]; then
+              python3 - <<'EOF'
+import json
+try:
+    d = json.load(open('/tmp/m.json'))
+except Exception as e:
+    print("json err", e); raise SystemExit
+print("server:", d.get('server'))
+print("dir:", d.get('dir'))
+for f in d.get('files', []):
+    if str(f.get('name','')).lower().endswith('.iso'):
+        print("ISO:", f['name'], f.get('size'))
+EOF
+            fi
+            dcode=$(curl -s -I -L --max-time 25 -o /dev/null -w "%{http_code}" "https://archive.org/download/$id/$id.iso" || echo 000)
+            echo "download head=$dcode"
+          done
+
+      - name: Speed test real node
+        run: |
+          set -u
+          ID="cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408"
+          curl -s --max-time 30 "https://archive.org/metadata/$ID" -o /tmp/m.json || true
+          python3 - <<'EOF' > /tmp/url.txt
+import json
+d = json.load(open('/tmp/m.json'))
+srv = d.get('server') or ''
+dr = d.get('dir') or ''
+iso = None
+for f in d.get('files', []):
+    if str(f.get('name','')).lower().endswith('.iso'):
+        iso = f['name']; break
+print(f"https://{srv}{dr}/{iso}" if iso else "")
+EOF
+          URL=$(cat /tmp/url.txt)
+          echo "url=$URL"
+          if [ -n "$URL" ]; then
+            curl -s -L --max-time 40 -r 0-8388607 -o /dev/null -w "node http=%{http_code} speed=%{speed_download} bytes=%{size_download}\n" "$URL" || true
+            curl -s -L --max-time 40 -r 0-8388607 -o /dev/null -w "node2 http=%{http_code} speed=%{speed_download}\n" "$URL" || true
+          fi
