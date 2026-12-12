@@ -2,8 +2,6 @@ name: DownloadWin
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
 
 permissions:
   contents: write
@@ -13,30 +11,72 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
-      - name: Install aria2
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2
+      - name: Install tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2 jq
 
-      - name: Fetch trackers
-        run: |
-          curl -s --max-time 25 https://trackerslist.com/best.txt -o best.txt || true
-          curl -s --max-time 25 https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt -o best2.txt || true
-          cat best.txt best2.txt 2>/dev/null | grep -E '^(udp|http)' | sort -u > trackers.txt
-          echo "tracker count: $(wc -l < trackers.txt)"
-          head -5 trackers.txt
-          TRACKERS=$(cat trackers.txt | tr '\n' ',' | sed 's/,$//')
-          echo "TRACKERS=$TRACKERS" >> $GITHUB_ENV
-
-      - name: Download Win7 via BitTorrent
+      - name: Probe archive.org (metadata + direct node)
         run: |
           set -u
-          echo "using trackers: $(echo $TRACKERS | tr ',' '\n' | wc -l)"
-          aria2c --bt-tracker="$TRACKERS" \
-            --bt-max-peers=200 --bt-request-peer-speed-limit=0 \
-            --seed-time=0 --file-allocation=none \
-            --dht-listen-port=6881-6999 --listen-port=6881-6999 \
-            --console-log-level=warn --summary-interval=20 \
-            "magnet:?xt=urn:btih:E86414F638E11104248108B155BE9408A8362509&dn=cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso&xl=3420557312" || echo "WARN bt exit non-zero"
-          echo "=== files ==="
+          ISA="https://archive.org"
+          for id in cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408 cn_windows_vista_with_sp2_x64_dvd_x15-36322 cn_windows_vista_with_sp2_x86_dvd_x15-36285; do
+            echo "===== $id"
+            code=$(curl -s -o /tmp/m.json -w "%{http_code}" --max-time 30 "$ISA/metadata/$id" || echo 000)
+            echo "metadata http=$code"
+            if [ "$code" = "200" ]; then
+              python3 -c "
+import json
+d=json.load(open('/tmp/m.json'))
+print('server:', d.get('server'))
+print('dir:', d.get('dir'))
+for f in d.get('files',[]):
+    n=str(f.get('name',''))
+    if n.lower().endswith('.iso'):
+        print('ISO:', n, f.get('size'))
+"
+            fi
+            h=$(curl -s -I -L --max-time 25 -o /dev/null -w "%{http_code}" "$ISA/download/$id/$id.iso" || echo 000)
+            echo "download/head=$h"
+          done
+
+      - name: Speed test archive direct node
+        run: |
+          set -u
+          ID="cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408"
+          curl -s --max-time 30 "https://archive.org/metadata/$ID" -o /tmp/m.json || true
+          python3 -c "
+import json
+d=json.load(open('/tmp/m.json'))
+iso=[f['name'] for f in d.get('files',[]) if str(f.get('name','')).lower().endswith('.iso')]
+print(f\"https://{d.get('server')}{d.get('dir')}/{iso[0]}\" if iso else '')
+" > /tmp/url.txt || true
+          URL=$(cat /tmp/url.txt 2>/dev/null || echo "")
+          echo "NODE=$URL" >> $GITHUB_ENV
+          if [ -n "$URL" ]; then
+            curl -s -L --max-time 40 -r 0-16777215 -o /dev/null -w "node http=%{http_code} speed=%{speed_download} got=%{size_download}\n" "$URL" || true
+          fi
+
+      - name: Download Win7 (archive node first, then magnet)
+        run: |
+          set -u
+          trk() {
+            curl -s --max-time 20 https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt | grep -E '^(udp|http)' | tr '\n' ',' | sed 's/,$//'
+          }
+          if [ -n "$NODE" ]; then
+            code=$(curl -s -I -L --max-time 20 -o /dev/null -w "%{http_code}" "$NODE" || echo 000)
+            echo "node head=$code"
+            if [ "$code" = "200" ] || [ "$code" = "206" ]; then
+              echo "-> trying archive node"
+              aria2c -x16 -s16 -k1M --max-tries=3 --console-log-level=warn -d . -o win7_x64.iso --allow-overwrite=true "$NODE" || echo "archive node failed"
+            fi
+          fi
+          if [ ! -f win7_x64.iso ]; then
+            echo "-> fallback to BT"
+            TRACKERS=$(trk)
+            echo "trackers: $(echo $TRACKERS | tr ',' '\n' | wc -l)"
+            aria2c --bt-tracker="$TRACKERS" --bt-max-peers=200 --seed-time=0 --file-allocation=none \
+              --console-log-level=warn --summary-interval=20 \
+              "magnet:?xt=urn:btih:E86414F638E11104248108B155BE9408A8362509&dn=cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso&xl=3420557312" || echo "BT failed"
+          fi
           ls -lh *.iso 2>/dev/null || echo "NO ISO"
 
       - name: Verify and split
@@ -59,11 +99,10 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: win-v3
-          name: Windows 7 x64 Chinese (via BT + trackers)
+          tag_name: win-v4
+          name: Windows 7 x64 Chinese (archive + BT fallback)
           body: |
             cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso split into 100MB parts.
-            Concat parts in order, then verify with isos.sha256.
           files: |
             *.p*
             isos.sha256
