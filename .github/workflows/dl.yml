@@ -13,21 +13,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Download XP ISO
+      - name: Install aria2
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2
+
+      - name: Probe sources (pick fastest)
+        run: |
+          set -e
+          declare -A SRC
+          SRC[archive]="https://archive.org/download/zh-hans_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-74070/zh-hans_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-74070.iso"
+          for k in "${!SRC[@]}"; do
+            u="${SRC[$k]}"
+            sp=$(curl -s -L --max-time 20 -r 0-4194303 -o /dev/null -w "%{speed_download}" "$u" || echo 0)
+            echo "$k -> $sp B/s  $u"
+          done > probe.txt
+          cat probe.txt
+
+      - name: Download ISO with aria2 (16 connections)
         run: |
           set -e
           URL="https://archive.org/download/zh-hans_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-74070/zh-hans_windows_xp_professional_with_service_pack_3_x86_cd_vl_x14-74070.iso"
-          for i in 1 2 3 4 5; do
-            echo "attempt $i"
-            if curl -L --retry 10 --retry-delay 3 --max-time 3000 -o xp.iso "$URL"; then
-              break
-            fi
-            sleep 5
-          done
+          aria2c -x16 -s16 -k1M --max-tries=8 --retry-wait=3 --console-log-level=warn --summary-interval=10 \
+            -d . -o xp.iso --allow-overwrite=true "$URL"
           ls -lh xp.iso
           sha256sum xp.iso
 
-      - name: Split into parts
+      - name: Split into 100MB parts
         run: |
           set -e
           SIZE=$(stat -c%s xp.iso)
