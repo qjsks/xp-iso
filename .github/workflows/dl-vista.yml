@@ -14,40 +14,35 @@ jobs:
       - name: Install tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2 jq
 
-      - name: Probe Vista items on archive.org
+      - name: Debug + search archive.org
         run: |
           set -u
-          for id in \
-            cn_windows_vista_with_sp2_x64_dvd_x15-36322 \
-            cn_windows_vista_with_sp2_x86_dvd_x15-36285 \
-            cn_windows_vista_enterprise_with_sp2_x64_dvd_x15-40402 \
-            cn_windows_vista_enterprise_with_sp2_x86_dvd_x15-40257 ; do
-            code=$(curl -s -o /tmp/m_$id.json -w "%{http_code}" --max-time 30 "https://archive.org/metadata/$id" || echo 000)
-            srv=$(jq -r '.server // ""' /tmp/m_$id.json 2>/dev/null || echo "")
-            dir=$(jq -r '.dir // ""' /tmp/m_$id.json 2>/dev/null || echo "")
-            iso=$(jq -r '[.files[]? | select(.name|test("\\.iso$")) | .name][0] // ""' /tmp/m_$id.json 2>/dev/null || echo "")
-            echo "id=$id meta=$code srv=$srv iso=$iso"
-            if [ -n "$iso" ] && [ -n "$srv" ]; then
-              echo "   NODE=https://${srv}${dir}/${iso}"
-            fi
-          done
+          echo "===== raw metadata of one item ====="
+          curl -s --max-time 30 "https://archive.org/metadata/cn_windows_vista_enterprise_with_sp2_x64_dvd_x15-40402" | head -c 1200
+          echo
+          echo "===== search: windows vista chinese ====="
+          curl -s --max-time 40 "https://archive.org/advancedsearch.php?q=windows+vista+AND+mediatype%3Asoftware&fl%5B%5D=identifier&fl%5B%5D=title&rows=40&page=1&output=json" -o /tmp/s.json
+          jq -r '.response.docs[]? | .identifier + " | " + (.title // "")' /tmp/s.json 2>/dev/null | head -40
+          echo "===== search: vista zh-cn ====="
+          curl -s --max-time 40 "https://archive.org/advancedsearch.php?q=%22windows+vista%22+AND+%28chinese+OR+zh-cn+OR+cn_windows%29&fl%5B%5D=identifier&fl%5B%5D=title&rows=40&page=1&output=json" -o /tmp/s2.json
+          jq -r '.response.docs[]? | .identifier + " | " + (.title // "")' /tmp/s2.json 2>/dev/null | head -40
 
-      - name: Resolve Vista node
+      - name: Resolve candidate node
         run: |
           set -u
-          for id in cn_windows_vista_with_sp2_x64_dvd_x15-36322 cn_windows_vista_with_sp2_x86_dvd_x15-36285 cn_windows_vista_enterprise_with_sp2_x64_dvd_x15-40402 ; do
-            curl -s --max-time 30 "https://archive.org/metadata/$id" -o /tmp/v.json || continue
-            SRV=$(jq -r '.server // ""' /tmp/v.json)
-            DIR=$(jq -r '.dir // ""' /tmp/v.json)
-            ISO=$(jq -r '[.files[]? | select(.name|test("\\.iso$")) | .name][0] // ""' /tmp/v.json)
+          for ID in $(jq -r '.response.docs[]?.identifier' /tmp/s.json /tmp/s2.json 2>/dev/null | sort -u); do
+            curl -s --max-time 25 "https://archive.org/metadata/$ID" -o /tmp/mm.json || continue
+            ISO=$(jq -r '[.files[]? | select(.name|test("\\.iso$";"i")) | .name][0] // ""' /tmp/mm.json 2>/dev/null)
+            SRV=$(jq -r '.server // ""' /tmp/mm.json 2>/dev/null)
+            DIR=$(jq -r '.dir // ""' /tmp/mm.json 2>/dev/null)
             if [ -n "$ISO" ] && [ -n "$SRV" ]; then
               URL="https://${SRV}${DIR}/${ISO}"
               code=$(curl -s -I -L --max-time 20 -o /dev/null -w "%{http_code}" "$URL" || echo 000)
-              echo "try $id -> head=$code"
+              echo "cand $ID -> iso=$ISO head=$code"
               if [ "$code" = "200" ] || [ "$code" = "206" ]; then
                 echo "VISTA_URL=$URL" >> $GITHUB_ENV
-                echo "VISTA_ID=$id" >> $GITHUB_ENV
-                echo "picked $URL"
+                echo "VISTA_NAME=$ISO" >> $GITHUB_ENV
+                echo "PICKED $URL"
                 break
               fi
             fi
@@ -57,9 +52,8 @@ jobs:
         run: |
           set -u
           if [ -n "${VISTA_URL:-}" ]; then
-            name="${VISTA_ID:-vista}.iso"
-            echo "downloading $VISTA_URL as $name"
-            aria2c -x16 -s16 -k1M --max-tries=5 --console-log-level=warn --summary-interval=10 -d . -o "$name" --allow-overwrite=true "$VISTA_URL" || echo "dl failed"
+            echo "downloading $VISTA_URL"
+            aria2c -x16 -s16 -k1M --max-tries=5 --console-log-level=warn --summary-interval=10 -d . -o "${VISTA_NAME:-vista.iso}" --allow-overwrite=true "$VISTA_URL" || echo "dl failed"
           else
             echo "NO VISTA URL RESOLVED"
           fi
@@ -82,7 +76,7 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: vista-v1
+          tag_name: vista-v2
           name: Windows Vista Chinese
           body: "100MB parts, concat in order."
           files: |
