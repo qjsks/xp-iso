@@ -14,31 +14,29 @@ jobs:
       - name: Install tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2 jq
 
-      - name: Debug + search archive.org
+      - name: Search cn_windows_vista items
         run: |
           set -u
-          echo "===== raw metadata of one item ====="
-          curl -s --max-time 30 "https://archive.org/metadata/cn_windows_vista_enterprise_with_sp2_x64_dvd_x15-40402" | head -c 1200
-          echo
-          echo "===== search: windows vista chinese ====="
-          curl -s --max-time 40 "https://archive.org/advancedsearch.php?q=windows+vista+AND+mediatype%3Asoftware&fl%5B%5D=identifier&fl%5B%5D=title&rows=40&page=1&output=json" -o /tmp/s.json
-          jq -r '.response.docs[]? | .identifier + " | " + (.title // "")' /tmp/s.json 2>/dev/null | head -40
-          echo "===== search: vista zh-cn ====="
-          curl -s --max-time 40 "https://archive.org/advancedsearch.php?q=%22windows+vista%22+AND+%28chinese+OR+zh-cn+OR+cn_windows%29&fl%5B%5D=identifier&fl%5B%5D=title&rows=40&page=1&output=json" -o /tmp/s2.json
-          jq -r '.response.docs[]? | .identifier + " | " + (.title // "")' /tmp/s2.json 2>/dev/null | head -40
+          curl -s --max-time 40 "https://archive.org/advancedsearch.php?q=cn_windows_vista&fl%5B%5D=identifier&fl%5B%5D=title&rows=60&page=1&output=json" -o /tmp/a.json
+          echo "=== raw hits ==="
+          jq -r '.response.docs[]? | .identifier + " | " + (.title // "")' /tmp/a.json 2>/dev/null | head -60
 
-      - name: Resolve candidate node
+      - name: Resolve real install ISO
         run: |
           set -u
-          for ID in $(jq -r '.response.docs[]?.identifier' /tmp/s.json /tmp/s2.json 2>/dev/null | sort -u); do
+          for ID in $(jq -r '.response.docs[]?.identifier' /tmp/a.json 2>/dev/null); do
+            case "$ID" in
+              *LP*|*lp*|*language*|*Language*) echo "skip $ID (language pack)"; continue ;;
+            esac
             curl -s --max-time 25 "https://archive.org/metadata/$ID" -o /tmp/mm.json || continue
-            ISO=$(jq -r '[.files[]? | select(.name|test("\\.iso$";"i")) | .name][0] // ""' /tmp/mm.json 2>/dev/null)
+            ISO=$(jq -r '[.files[]? | select(.name|test("\\.iso$";"i")) | select(.name|test("cn_windows_vista";"i")) | .name][0] // ""' /tmp/mm.json 2>/dev/null)
             SRV=$(jq -r '.server // ""' /tmp/mm.json 2>/dev/null)
             DIR=$(jq -r '.dir // ""' /tmp/mm.json 2>/dev/null)
             if [ -n "$ISO" ] && [ -n "$SRV" ]; then
               URL="https://${SRV}${DIR}/${ISO}"
               code=$(curl -s -I -L --max-time 20 -o /dev/null -w "%{http_code}" "$URL" || echo 000)
-              echo "cand $ID -> iso=$ISO head=$code"
+              sz=$(jq -r --arg n "$ISO" '.files[] | select(.name==$n) | .size' /tmp/mm.json 2>/dev/null)
+              echo "cand $ID -> $ISO size=$sz head=$code"
               if [ "$code" = "200" ] || [ "$code" = "206" ]; then
                 echo "VISTA_URL=$URL" >> $GITHUB_ENV
                 echo "VISTA_NAME=$ISO" >> $GITHUB_ENV
@@ -48,11 +46,11 @@ jobs:
             fi
           done
 
-      - name: Download Vista
+      - name: Download Vista ISO
         run: |
           set -u
           if [ -n "${VISTA_URL:-}" ]; then
-            echo "downloading $VISTA_URL"
+            echo "downloading ${VISTA_NAME:-vista.iso}"
             aria2c -x16 -s16 -k1M --max-tries=5 --console-log-level=warn --summary-interval=10 -d . -o "${VISTA_NAME:-vista.iso}" --allow-overwrite=true "$VISTA_URL" || echo "dl failed"
           else
             echo "NO VISTA URL RESOLVED"
@@ -76,8 +74,8 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: vista-v2
-          name: Windows Vista Chinese
+          tag_name: vista-v3
+          name: Windows Vista CN SP2
           body: "100MB parts, concat in order."
           files: |
             *.p*
