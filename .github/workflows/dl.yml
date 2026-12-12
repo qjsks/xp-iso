@@ -16,61 +16,40 @@ jobs:
       - name: Install aria2
         run: sudo apt-get update -qq && sudo apt-get install -y -qq aria2
 
-      - name: Download ISOs
+      - name: Download via BitTorrent
         run: |
           set -u
-          dl() {
-            local name="$1"; shift
-            for u in "$@"; do
-              echo "== try: $u"
-              code=$(curl -s -I -L --max-time 25 -o /dev/null -w "%{http_code}" "$u" || true)
-              echo "   head=$code"
-              if [ "$code" = "200" ] || [ "$code" = "206" ]; then
-                echo "   -> aria2 download"
-                if aria2c -x16 -s16 -k1M --max-tries=5 --retry-wait=2 --console-log-level=warn -d . -o "$name" --allow-overwrite=true "$u"; then
-                  echo "   OK $name"
-                  return 0
-                fi
-              fi
-            done
-            echo "   FAILED $name"
-            return 1
-          }
+          aria2c --bt-max-peers=100 --seed-time=0 --file-allocation=none \
+            --console-log-level=warn --summary-interval=10 \
+            "magnet:?xt=urn:btih:E86414F638E11104248108B155BE9408A8362509&dn=cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso&xl=3420557312" || echo "WARN bt exit non-zero"
+          echo "=== files ==="
+          ls -lh *.iso 2>/dev/null || echo "NO ISO"
 
-          dl win7_x64.iso \
-            "https://archive.org/download/cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408/cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso" || true
-
-          dl vista_x86.iso \
-            "https://archive.org/download/cn_windows_vista_with_sp2_x86_dvd_x15-36285/cn_windows_vista_with_sp2_x86_dvd_x15-36285.iso" \
-            "https://archive.org/download/cn_windows_vista_with_sp2_x86_dvd_x15-36284/cn_windows_vista_with_sp2_x86_dvd_x15-36284.iso" \
-            "https://archive.org/download/cn_windows_vista_with_sp2_x86_dvd_x15-40257/cn_windows_vista_with_sp2_x86_dvd_x15-40257.iso" || true
-
-          ls -lh *.iso || true
-
-      - name: Split and checksum
+      - name: Verify and split
         run: |
           set -u
-          rm -f part_*
+          found=0
           for f in *.iso; do
             [ -e "$f" ] || continue
+            found=1
+            sz=$(stat -c%s "$f")
+            echo "file=$f size=$sz"
             base="${f%.iso}"
-            echo "splitting $f"
             split -b 100M -d "$f" "${base}.p"
+            echo "$f $sz $(sha256sum "$f" | cut -d' ' -f1)" >> isos.sha256
           done
-          ls -lh *.p* 2>/dev/null || true
-          for f in *.iso; do
-            [ -e "$f" ] || continue
-            echo "$f $(stat -c%s "$f") $(sha256sum "$f" | cut -d' ' -f1)"
-          done > isos.sha256
+          if [ "$found" = "0" ]; then echo "NO ISO DOWNLOADED"; exit 1; fi
           cat isos.sha256
+          ls -lh *.p* | head -5
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: win-v1
-          name: Windows 7 / Vista Chinese ISOs
+          tag_name: win-v2
+          name: Windows 7 x64 Chinese (via BT)
           body: |
-            Split into 100MB parts. Concat parts in order per ISO (see isos.sha256).
+            cn_windows_7_ultimate_with_sp1_x64_dvd_u_677408.iso split into 100MB parts.
+            Concat parts in order, then verify with isos.sha256.
           files: |
             *.p*
             isos.sha256
